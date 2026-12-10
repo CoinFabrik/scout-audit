@@ -103,6 +103,17 @@ cargo scout-audit --list-detectors
 
 ## Integrations
 
+### Stellar CLI plugin
+
+On macOS and Linux, [install Scout from this checkout](#development-and-tests) and create a symlink next to the installed binary. Keep the Cargo bin directory on your `PATH` so Stellar CLI can find the plugin.
+
+```bash
+ln -s cargo-scout-audit "${CARGO_HOME:-$HOME/.cargo}/bin/stellar-scout"
+stellar scout --help
+```
+
+`stellar scout` accepts the same options as `cargo scout-audit`.
+
 ### VS Code extension
 
 The [Scout VS Code extension](https://marketplace.visualstudio.com/items?itemName=CoinFabrik.scout-audit) can run Scout when a file is saved and show findings in the editor. Installing [Error Lens](https://marketplace.visualstudio.com/items?itemName=usernamehw.errorlens) makes inline diagnostics more prominent.
