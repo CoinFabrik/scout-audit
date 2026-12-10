@@ -1,105 +1,122 @@
 import argparse
+import json
 from pathlib import Path
 import subprocess
+import sys
+from urllib.parse import quote
+
 import requests
-import toml
-from contextlib import contextmanager
-import time
-
-RED = "\033[91m"
-GREEN = "\033[92m"
-BLUE = "\033[94m"
-ENDC = "\033[0m"
 
 
-@contextmanager
-def timed_operation(msg, color):
-    start_time = time.time()
-    try:
-        yield
-    finally:
-        duration = time.time() - start_time
-        print(f"{color}[> {duration:.2f} sec]{ENDC} - {msg}.")
-
-
-def run_subprocess(command, cwd, dry_run=False):
-    if dry_run:
-        command.append("--dry-run")
+def get_crate_metadata(crate_path):
+    """Let Cargo resolve inherited workspace fields instead of parsing raw TOML."""
+    manifest = (Path(crate_path) / "Cargo.toml").resolve()
     result = subprocess.run(
-        command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        [
+            "cargo",
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--locked",
+            "--manifest-path",
+            str(manifest),
+        ],
+        cwd=manifest.parent,
+        check=True,
+        capture_output=True,
+        text=True,
     )
-    stdout = result.stdout.strip() if result.stdout else None
-    stderr = result.stderr.strip() if result.stderr else None
-    return result.returncode == 0, stdout, stderr
+    metadata = json.loads(result.stdout)
+    for package in metadata["packages"]:
+        if Path(package["manifest_path"]).resolve() == manifest:
+            return package["name"], package["version"]
+    raise ValueError(f"Cargo metadata did not contain {manifest}")
 
 
-def get_crate_name(dir_path):
-    try:
-        data = toml.load(dir_path / "Cargo.toml")
-        return data["package"]["name"]
-    except (FileNotFoundError, KeyError) as e:
-        print(f"{RED}Error loading name from TOML: {str(e)}{ENDC}")
-
-
-def get_crate_version(file_path):
-    try:
-        data = toml.load(file_path)
-        return data["package"]["version"]
-    except (FileNotFoundError, KeyError) as e:
-        print(f"{RED}Error loading version from TOML: {str(e)}{ENDC}")
-
-
-def get_latest_crate_version(crate_name):
-    url = f"https://crates.io/api/v1/crates/{crate_name}"
-    headers = {"User-Agent": "Scout-CI/1.0"}
-    try:
-        response = requests.get(url, headers=headers)
-        response.raise_for_status()
-        data = response.json()
-        return data.get("crate", {}).get("max_stable_version")
-    except requests.RequestException as e:
-        print(f"{RED}Failed to fetch data from crates.io: {str(e)}{ENDC}")
+def registry_record(url):
+    """Only an explicit 404 means available; registry failures must stop a release."""
+    response = requests.get(url, headers={"User-Agent": "Scout-CI/1.0"}, timeout=30)
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.json()
 
 
 def is_crate_published(name, version):
-    latest_version = get_latest_crate_version(name)
-    return latest_version == version if latest_version else False
+    record = registry_record(
+        f"https://crates.io/api/v1/crates/{quote(name, safe='')}/{quote(version, safe='')}"
+    )
+    if record is None:
+        return False
+    if record.get("version", {}).get("num") != version:
+        raise ValueError("Unexpected crates.io version response")
+    return True
 
 
-def publish_crate(name, version, path, dry_run):
-    if not is_crate_published(name, version):
-        print(f"Publishing {name} version {version} from {path} to crates.io.")
-        with timed_operation(f"Attempted to publish crate in {path}", BLUE):
-            success, _, stderr = run_subprocess(
-                ["cargo", "publish"], cwd=path, dry_run=dry_run
-            )
-            if not success:
-                print(f"{RED}Error: {stderr}{ENDC}")
-            else:
-                print(f"{GREEN}Successfully published crate to crates.io.{ENDC}")
-                return True
-    else:
-        print(
-            f"{RED}Error: {name} version {version} is already published and will not be republished.{ENDC}"
+def check_docker_tag(image, version):
+    record = registry_record(
+        f"https://hub.docker.com/v2/repositories/{quote(image, safe='/')}/tags/"
+        f"{quote(version, safe='')}/"
+    )
+    if record is not None:
+        raise ValueError(
+            f"Docker tag {image}:{version} already exists; refusing to overwrite it"
         )
-    return False
+
+
+def publish_crate(crate_path, dry_run=False, docker_image=None, check_only=False):
+    name, version = get_crate_metadata(crate_path)
+    if is_crate_published(name, version):
+        raise ValueError(
+            f"{name} {version} is already published; bump the release version"
+        )
+    if docker_image:
+        check_docker_tag(docker_image, version)
+    if check_only:
+        print(f"Release preflight passed for {name} {version}")
+        return
+
+    command = ["cargo", "publish", "--locked"]
+    if dry_run:
+        command.append("--dry-run")
+    print(f"{'Validating' if dry_run else 'Publishing'} {name} {version}", flush=True)
+    subprocess.run(command, cwd=crate_path, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Validate and publish a Rust crate release."
+    )
+    parser.add_argument("--crate-path", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--check-only", action="store_true")
+    mode.add_argument("--print-version", action="store_true")
+    parser.add_argument(
+        "--docker-image", help="Also require this Docker Hub version tag to be unused"
+    )
+    args = parser.parse_args()
+    try:
+        if args.print_version:
+            print(get_crate_metadata(args.crate_path)[1])
+        else:
+            publish_crate(
+                args.crate_path, args.dry_run, args.docker_image, args.check_only
+            )
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        requests.RequestException,
+        subprocess.CalledProcessError,
+    ) as error:
+        print(f"Release failed: {error}", file=sys.stderr)
+        if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+            print(error.stderr, file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Publish a specific Rust crate.")
-    parser.add_argument(
-        "--crate-path", type=Path, required=True, help="Path to the crate directory."
-    )
-    parser.add_argument(
-        "--dry-run", action="store_true", help="Perform a dry run without publishing."
-    )
-
-    args = parser.parse_args()
-    crate_path = args.crate_path
-    crate_name = get_crate_name(crate_path)
-    crate_version = get_crate_version(crate_path / "Cargo.toml")
-    if crate_version and crate_name:
-        if not publish_crate(crate_name, crate_version, crate_path, args.dry_run):
-            exit(1)
-    else:
-        exit(1)
+    sys.exit(main())

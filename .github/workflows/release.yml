@@ -10,6 +10,10 @@ env:
   REGISTRY: coinfabrik
   IMAGE_NAME: scout
 
+concurrency:
+  group: scout-release
+  cancel-in-progress: false
+
 jobs:
   filter-paths:
     name: Filter modified paths by PR
@@ -36,7 +40,10 @@ jobs:
   crates-release:
     name: Release to crates.io
     needs: filter-paths
+    if: ${{ needs.filter-paths.outputs.scout-audit == 'true' }}
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -51,19 +58,37 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests toml
+          pip install requests
+
+      - name: Test publishing checks
+        run: python -m unittest discover -s scripts -p 'test_publish_to_crates_io.py'
+
+      - name: Resolve release version
+        id: version
+        run: |
+          version=$(python scripts/publish-to-crates-io.py --crate-path apps/cargo-scout-audit/crates/cargo-scout-audit --print-version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Verify matching release sources
+        env:
+          SCOUT_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git fetch origin "refs/heads/release/$SCOUT_VERSION"
+          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD --
+
+      - name: Check crate version and Docker tag are unused
+        run: python scripts/publish-to-crates-io.py --crate-path apps/cargo-scout-audit/crates/cargo-scout-audit --docker-image "$REGISTRY/$IMAGE_NAME" --check-only
 
       - name: Login to crates.io
         run: echo ${{ secrets.CRATES_TOKEN }} | cargo login
 
       - name: Publish Scout Audit
-        if: ${{ needs.filter-paths.outputs.scout-audit == 'true' }}
-        run: python scripts/publish-to-crates-io.py --crate-path apps/cargo-scout-audit/crates/cargo-scout-audit
+        run: python scripts/publish-to-crates-io.py --crate-path apps/cargo-scout-audit/crates/cargo-scout-audit --docker-image "$REGISTRY/$IMAGE_NAME"
 
   docker-release:
     name: Release to Docker Hub
     runs-on: ${{ matrix.os }}
-    needs: filter-paths
+    needs: [filter-paths, crates-release]
     if: ${{ needs.filter-paths.outputs.scout-audit == 'true' }}
     strategy:
       matrix:
@@ -80,10 +105,10 @@ jobs:
 
       - name: Get scout version
         id: scout-version
+        env:
+          SCOUT_VERSION: ${{ needs.crates-release.outputs.version }}
         run: |
-          version=$(cat apps/cargo-scout-audit/Cargo.toml | grep '^version' | head -1 | awk -F '"' '{print $2}')
-          echo "Version extracted: $version"
-          echo "version=$version" >> $GITHUB_OUTPUT
+          echo "version=$SCOUT_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set platform-specific tag prefix
         id: set-tag-prefix
