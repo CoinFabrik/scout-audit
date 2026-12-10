@@ -40,7 +40,10 @@ def registry_record(url):
     if response.status_code == 404:
         return None
     response.raise_for_status()
-    return response.json()
+    record = response.json()
+    if not isinstance(record, dict):
+        raise ValueError(f"Unexpected registry response from {url}")
+    return record
 
 
 def is_crate_published(name, version):

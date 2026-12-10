@@ -89,6 +89,15 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaises(requests.Timeout):
             publisher.is_crate_published("cargo-scout-audit", "0.3.18")
 
+    @patch.object(publisher.requests, "get")
+    def test_null_or_array_response_is_not_treated_as_missing(self, get):
+        for payload in (None, []):
+            with self.subTest(payload=payload):
+                get.return_value = Mock(status_code=200)
+                get.return_value.json.return_value = payload
+                with self.assertRaisesRegex(ValueError, "Unexpected registry response"):
+                    publisher.is_crate_published("cargo-scout-audit", "0.3.18")
+
     @patch.object(publisher, "registry_record")
     def test_unexpected_registry_payload_stops_release(self, record):
         record.return_value = {"version": {"num": "0.3.17"}}
