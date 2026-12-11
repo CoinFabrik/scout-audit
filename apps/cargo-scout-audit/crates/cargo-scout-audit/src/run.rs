@@ -182,7 +182,7 @@ pub fn run_scout(mut opts: Scout) -> Result<ScoutResult> {
 
     let RunInfo {
         inside_vscode,
-        project_info,
+        mut project_info,
         metadata,
         filtered_detectors,
         detectors_info,
@@ -192,15 +192,47 @@ pub fn run_scout(mut opts: Scout) -> Result<ScoutResult> {
     } = info;
 
     // Run dylint
-    let (_, stdout) = run_dylint(&toolchain, &detectors_paths, &opts, inside_vscode)
-        .map_err(ScoutError::RunDylintFailed)?;
+    let stellar_sdk_major = metadata
+        .packages
+        .iter()
+        .filter(|package| package.name == "soroban-sdk" && package.version.major >= 30)
+        .map(|package| package.version.major)
+        .max();
+    let (success, stdout) = run_dylint(
+        &toolchain,
+        &detectors_paths,
+        &opts,
+        inside_vscode,
+        stellar_sdk_major,
+    )
+    .map_err(ScoutError::RunDylintFailed)?;
 
     let mut raw_findings_string = temp_file_to_string(&stdout)?;
+    if !success {
+        if inside_vscode {
+            std::io::stdout()
+                .lock()
+                .write_all(raw_findings_string.as_bytes())?;
+        }
+        return Err(anyhow!(
+            "Contract compilation failed; no successful Scout report was generated"
+        ));
+    }
 
     let raw_findings = output_to_json(&raw_findings_string)
         .into_iter()
         .map(Finding::new)
         .collect::<Vec<_>>();
+    if stellar_sdk_major.is_some() {
+        // Only claim coverage for contracts that the compiler wrapper actually
+        // analyzed, not unbuilt workspace members or non-contract targets.
+        let analyzed = raw_findings
+            .iter()
+            .filter(|finding| finding.reason() == "compiler-artifact")
+            .map(Finding::package_id)
+            .collect::<HashSet<_>>();
+        project_info.set_analyzed_packages(&metadata, &analyzed)?;
+    }
     let crates = get_crates(&raw_findings, &project_info.packages, &metadata)?;
     let detector_names = HashSet::from_iter(filtered_detectors.iter().cloned());
 
@@ -247,6 +279,18 @@ pub fn run_scout(mut opts: Scout) -> Result<ScoutResult> {
         )
     } else {
         (successful_findings, raw_findings_string)
+    };
+
+    // Stellar coverage records are internal bookkeeping, not complete Cargo
+    // artifact messages. Editors should receive only real compiler diagnostics.
+    let output_string_vscode = if inside_vscode && stellar_sdk_major.is_some() {
+        output_to_json(&output_string_vscode)
+            .into_iter()
+            .filter(|message| message["reason"] == "compiler-message")
+            .map(|message| format!("{message}\n"))
+            .collect::<String>()
+    } else {
+        output_string_vscode
     };
 
     // Generate report

@@ -117,7 +117,9 @@ impl PackageToBuild {
         }
     }
     fn second_phase(&self, repo_path: PathBuf, ret: PathBuf) -> Result<PathBuf> {
-        if !std::fs::exists(&ret)? {
+        // A local checkout may change between scans. Let Cargo's fingerprints
+        // decide whether it is current, rather than reusing a stale helper.
+        if matches!(self.source, PackageSource::Local { .. }) || !std::fs::exists(&ret)? {
             if !self.build_message.is_empty() {
                 crate::util::print::print_info(&self.build_message);
             }

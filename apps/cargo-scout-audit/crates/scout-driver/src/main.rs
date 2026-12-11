@@ -9,13 +9,26 @@ use scout_driver::startup::run_dylint;
 use std::path::PathBuf;
 
 fn main() {
+    if std::env::var_os(scout_driver::stellar::DRIVER_ENV).is_some() {
+        match scout_driver::stellar::run_rustc_wrapper() {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("Scout compiler wrapper failed: {error:#}");
+                std::process::exit(1);
+            }
+        }
+    }
     subprocess_wrapper::<ScoutInput, ScoutOutput, _>(|i| {
         let detectors_paths = i
             .detectors_paths
             .iter()
             .map(PathBuf::from)
             .collect::<Vec<_>>();
-        let result = run_dylint(detectors_paths, &i.opts, i.inside_vscode);
+        let result = if let Some(build) = &i.stellar_build {
+            scout_driver::stellar::run(&detectors_paths, &i.opts, build)
+        } else {
+            run_dylint(detectors_paths, &i.opts, i.inside_vscode)
+        };
 
         match result {
             Ok((success, mut temp)) => {
@@ -29,7 +42,7 @@ fn main() {
                 }
             }
             Err(e) => ScoutOutput {
-                result: Err(e.to_string()),
+                result: Err(format!("{e:#}")),
             },
         }
     });

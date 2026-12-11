@@ -140,6 +140,12 @@ jobs:
           mkdir -p ~/.scout-audit/telemetry
           echo "DONOTTRACK" > ~/.scout-audit/telemetry/user_id.txt
 
+      - name: Install Stellar CLI for Soroban contracts
+        if: startsWith(matrix.detector, 'soroban/')
+        run: |
+          bash scripts/install-stellar-cli.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       - name: Run unit and integration tests
         run: python scripts/run-tests.py --detector=${{ matrix.detector }}
 
