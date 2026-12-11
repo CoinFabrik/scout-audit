@@ -1,9 +1,9 @@
 use crate::{scout::output::report::Package, util::logger::TracedError};
-use anyhow::{Context, Result, anyhow, bail};
-use cargo_metadata::{Metadata, MetadataCommand, camino::Utf8PathBuf};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use cargo_metadata::{Metadata, MetadataCommand, PackageId, camino::Utf8PathBuf};
 use lazy_static::lazy_static;
 use regex::Regex;
-use std::{fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::PathBuf};
 use thiserror::Error;
 
 #[derive(Debug)]
@@ -69,9 +69,6 @@ impl Project {
     }
 
     fn collect_packages(metadata: &Metadata) -> Result<Vec<Package>> {
-        let mut packages = Vec::new();
-        let workspace_root = &metadata.workspace_root;
-
         let package_ids = if let Some(root_package) = metadata.root_package() {
             // Single package case
             vec![&root_package.id]
@@ -84,7 +81,36 @@ impl Project {
             );
         };
 
-        let is_single_package = metadata.root_package().is_some();
+        Self::collect_selected_packages(metadata, package_ids, metadata.root_package().is_some())
+    }
+
+    /// Stellar's selected packages can differ from Cargo's default members.
+    /// Report exactly the contracts whose compiler invocations were captured.
+    pub fn set_analyzed_packages(
+        &mut self,
+        metadata: &Metadata,
+        analyzed: &HashSet<String>,
+    ) -> Result<()> {
+        let ids = metadata
+            .workspace_members
+            .iter()
+            .filter(|id| analyzed.contains(&id.to_string()))
+            .collect::<Vec<_>>();
+        ensure!(
+            !ids.is_empty() && ids.len() == analyzed.len(),
+            "Could not associate all analyzed contracts with workspace packages"
+        );
+        self.packages = Self::collect_selected_packages(metadata, ids, false)?;
+        Ok(())
+    }
+
+    fn collect_selected_packages(
+        metadata: &Metadata,
+        package_ids: Vec<&PackageId>,
+        is_single_package: bool,
+    ) -> Result<Vec<Package>> {
+        let mut packages = Vec::new();
+        let workspace_root = &metadata.workspace_root;
 
         for package_id in package_ids {
             let package = metadata
@@ -132,5 +158,52 @@ impl Project {
                     })
                     .to_string()
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_analyzed_nondefault_workspace_member() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers=['first', 'second']\ndefault-members=['first']\nresolver='2'\n",
+        )
+        .unwrap();
+        for name in ["first", "second"] {
+            let directory = root.path().join(name);
+            fs::create_dir(&directory).unwrap();
+            fs::write(directory.join("Cargo.toml"), format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='lib.rs'\ncrate-type=['cdylib']\n")).unwrap();
+            fs::write(directory.join("lib.rs"), "").unwrap();
+        }
+        let metadata = MetadataCommand::new()
+            .manifest_path(root.path().join("Cargo.toml"))
+            .no_deps()
+            .exec()
+            .unwrap();
+        let mut project = Project::get_info(&metadata).unwrap();
+        assert_eq!(project.packages[0].name, "first");
+        let second = metadata
+            .packages
+            .iter()
+            .find(|p| p.name == "second")
+            .unwrap();
+        project
+            .set_analyzed_packages(&metadata, &HashSet::from([second.id.to_string()]))
+            .unwrap();
+        assert_eq!(project.packages.len(), 1);
+        assert_eq!(project.packages[0].name, "second");
+        assert_eq!(
+            project.packages[0].relative_path,
+            PathBuf::from("second/Cargo.toml")
+        );
+        assert!(
+            project
+                .set_analyzed_packages(&metadata, &HashSet::new())
+                .is_err()
+        );
     }
 }

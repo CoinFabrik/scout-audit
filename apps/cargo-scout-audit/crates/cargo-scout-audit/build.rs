@@ -161,9 +161,18 @@ fn ensure_dylint_link(toolchain: &str) -> Result<(), String> {
     let rustc_path = toolchain_bin(toolchain, "rustc")?;
 
     let status = Command::new(cargo_path)
-        .env_remove("RUSTUP_TOOLCHAIN")
+        // Keep custom linkers on the same explicitly selected toolchain too.
+        .env("RUSTUP_TOOLCHAIN", toolchain)
+        // A nested install must not wait on the parent Cargo build's target
+        // lock when the caller supplies CARGO_TARGET_DIR (or a Cargo config).
+        .env_remove("CARGO_TARGET_DIR")
         .env("RUSTC", rustc_path)
         .arg("install")
+        .arg("--target-dir")
+        .arg(
+            std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"))
+                .join("dylint-link-install"),
+        )
         .arg("--force")
         .arg("dylint-link")
         .status()

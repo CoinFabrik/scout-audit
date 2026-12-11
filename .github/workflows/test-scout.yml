@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "apps/cargo-scout-audit/**"
+      - "scripts/install-stellar-cli.sh"
+      - "scripts/test_install_stellar_cli.py"
       - ".github/workflows/test-scout.yml"
   workflow_dispatch:
 
@@ -11,6 +13,7 @@ jobs:
   run-tests:
     name: Run tests
     strategy:
+      fail-fast: false
       matrix:
         os:
           - ubuntu-latest
@@ -22,6 +25,14 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+
+      - name: Test Stellar CLI installer
+        run: python3 -m unittest discover -s scripts -p 'test_install_stellar_cli.py' -v
+
+      - name: Install Stellar CLI for SDK 30 regression tests
+        run: |
+          bash scripts/install-stellar-cli.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Cache cargo dependencies and tool versions
         uses: actions/cache@v4
@@ -50,7 +61,7 @@ jobs:
           RUST_BACKTRACE: full
         working-directory: apps/cargo-scout-audit/crates/cargo-scout-audit
         run: |
-          if cargo nextest run --all; then
+          if cargo nextest run --workspace; then
             echo "${{ runner.os }}_status=success" >> $GITHUB_OUTPUT
           else
             echo "${{ runner.os }}_status=failure" >> $GITHUB_OUTPUT

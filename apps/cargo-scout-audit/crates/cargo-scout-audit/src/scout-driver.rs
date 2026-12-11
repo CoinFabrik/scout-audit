@@ -1,7 +1,7 @@
 use crate::{
     cli_args::Scout,
     consts::{SCOUT_BRANCH, SCOUT_REPO},
-    interop::scout::{ScoutInput, ScoutOutput},
+    interop::scout::{ScoutInput, ScoutOutput, StellarBuild},
     util::build_and_run::PackageToBuild,
 };
 use anyhow::{Result, anyhow};
@@ -13,11 +13,16 @@ pub fn run_dylint(
     detectors_paths: &[PathBuf],
     opts: &Scout,
     inside_vscode: bool,
+    stellar_sdk_major: Option<u64>,
 ) -> Result<(bool, PathBuf)> {
     let input = ScoutInput {
         detectors_paths: crate::util::paths_to_strings(detectors_paths),
         opts: opts.clone(),
         inside_vscode,
+        stellar_build: stellar_sdk_major.map(|sdk_major| StellarBuild {
+            toolchain: toolchain.to_string(),
+            sdk_major,
+        }),
     };
 
     let mut pkg = if let Some(root) = &opts.scout_source {

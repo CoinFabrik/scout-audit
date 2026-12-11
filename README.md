@@ -114,6 +114,20 @@ stellar scout --help
 
 `stellar scout` accepts the same options as `cargo scout-audit`.
 
+### Soroban SDK 30 (Scout 0.3.19+)
+
+SDK 30 analysis requires Stellar CLI 30.0.0 or newer on `PATH`. Both Scout
+commands run detectors inside the real `stellar contract build`, including its
+spec-shaking step; no SDK build checks are bypassed. Older SDKs keep the existing
+Cargo analysis path. This integration requires Scout 0.3.19 or newer.
+
+The contract must satisfy Stellar's build requirements, including
+`overflow-checks = true` in `[profile.release]`. Scout accepts Cargo options for
+features, package selection, custom profiles, locked/offline builds, and target
+directories. Unsupported options fail explicitly. SDK 30 uses release builds;
+instead of `--debug`, select a custom profile with `-- --profile <name>`.
+Analysis artifacts are kept in a separate `scout-stellar` target directory.
+
 ### VS Code extension
 
 The [Scout VS Code extension](https://marketplace.visualstudio.com/items?itemName=CoinFabrik.scout-audit) can run Scout when a file is saved and show findings in the editor. Installing [Error Lens](https://marketplace.visualstudio.com/items?itemName=usernamehw.errorlens) makes inline diagnostics more prominent.

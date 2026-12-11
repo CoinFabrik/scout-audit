@@ -31,7 +31,7 @@ FROM rust:1.92 AS final
 
 # Install only necessary runtime dependencies
 RUN apt-get update && apt-get install -y \
-    libcurl4 libssl-dev pkg-config \
+    libcurl4 libssl-dev pkg-config curl ca-certificates libdbus-1-3 libudev1 \
     protobuf-compiler \
     clang libclang-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -45,6 +45,9 @@ COPY --from=builder /usr/local/cargo/bin/cargo-scout-audit /usr/local/cargo/bin/
 COPY --from=builder /usr/local/cargo/bin/dylint-link /usr/local/cargo/bin/
 COPY --from=builder /usr/src/scout/entrypoint.sh /usr/local/bin/
 COPY --from=builder /usr/src/scout-audit /scout-audit
+
+# SDK 30 analysis runs through the genuine Stellar contract build pipeline.
+RUN bash /scout-audit/scripts/install-stellar-cli.sh /usr/local/bin
 
 # Ensure the script and binaries are executable
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/cargo/bin/*
